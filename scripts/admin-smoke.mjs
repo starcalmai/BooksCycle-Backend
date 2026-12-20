@@ -257,102 +257,49 @@ try {
       })
     ).result.user.wishlist.includes("listing-physics"),
   );
-  const walletBook = (
-    await request("listings", {
-      method: "POST",
-      user: "user-aarav",
-      body: {
-        kind: "sale",
-        isbn: "1234567890123",
-        title: "Wallet test book",
-        author: "BookCycle",
-        category: "Fiction",
-        condition: "Good",
-        description: "Wallet test",
-        price: 100,
-        images: [],
-      },
-      expected: 201,
-    })
-  ).result.listing;
-  const walletOrder = (
-    await request("orders", {
-      method: "POST",
-      user: readerId,
-      body: { listingId: walletBook.id },
-      expected: 201,
-    })
-  ).result.order;
-  await request(`orders/${walletOrder.id}/wallet-pay`, {
-    method: "POST",
-    user: readerId,
-    expected: 409,
-  });
-  const credited = (
-    await request(`admin/users/${readerId}/wallet-credit`, {
-      method: "POST",
-      admin: true,
-      body: { amountPaise: 20000, reason: "Isolated presentation test" },
-    })
-  ).result.user;
-  assert.equal(credited.walletPaise, 20000);
-  assert.ok(!("passwordHash" in credited));
-  const walletPaid = (
-    await request(`orders/${walletOrder.id}/wallet-pay`, {
-      method: "POST",
-      user: readerId,
-    })
-  ).result.order;
-  assert.equal(walletPaid.paymentMethod, "wallet");
-  assert.equal(walletPaid.paymentStatus, "paid");
-  await request(`orders/${walletOrder.id}/wallet-pay`, {
-    method: "POST",
-    user: readerId,
-    expected: 409,
-  });
-  assert.equal(
-    (await request("wallet", { user: readerId })).result.balancePaise,
-    20000 - walletOrder.totalPaise,
-  );
-  assert.equal(
-    (await request("wallet", { user: "user-aarav" })).result.balancePaise,
-    walletOrder.amountPaise,
-  );
-  const recharge = (
-    await request("wallet/recharge", {
-      method: "POST",
-      user: readerId,
-      body: { amountPaise: 1000 },
-    })
-  ).result;
-  const rechargePaymentId = `pay_${recharge.razorpayOrderId}`;
-  const rechargeSignature = createHmac("sha256", razorpayKeySecret)
-    .update(`${recharge.razorpayOrderId}|${rechargePaymentId}`)
-    .digest("hex");
-  const rechargeBody = {
-    razorpay_order_id: recharge.razorpayOrderId,
-    razorpay_payment_id: rechargePaymentId,
-    razorpay_signature: rechargeSignature,
-  };
-  const firstBalance = (
-    await request(`wallet/recharge/${recharge.topupId}/verify`, {
-      method: "POST",
-      user: readerId,
-      body: rechargeBody,
-    })
-  ).result.balancePaise;
-  assert.equal(
-    (
-      await request(`wallet/recharge/${recharge.topupId}/verify`, {
-        method: "POST",
-        user: readerId,
-        body: rechargeBody,
-      })
-    ).result.balancePaise,
-    firstBalance,
-  );
-  assert.equal(firstBalance, 20000 - walletOrder.totalPaise + 1000);
   assert.ok((await readFile(testDataFile, "utf8")).includes("passwordHash"));
+
+  const multiCopy = (await request("listings", {
+    method: "POST", user: "user-aarav", expected: 201,
+    body: { kind: "sale", isbn: "1234567890123", title: "Two copy test", author: "BookCycle", category: "Fiction", condition: "Good", price: 100, availableQuantity: 2, images: [] },
+  })).result.listing;
+  assert.equal(multiCopy.availableQuantity, 2);
+  const buyers = ["user-sneha", "user-meera"];
+  const checkouts = [];
+  for (const buyer of buyers) {
+    const created = (await request("orders", { method: "POST", user: buyer, expected: 201, body: { listingId: multiCopy.id } })).result.order;
+    const checkout = (await request(`orders/${created.id}/checkout`, { method: "POST", user: buyer, body: {} })).result;
+    checkouts.push({ buyer, created, checkout });
+  }
+  const waiting = (await request("orders", { method: "POST", user: readerId, expected: 201, body: { listingId: multiCopy.id } })).result.order;
+  await request(`orders/${waiting.id}/checkout`, { method: "POST", user: readerId, body: {}, expected: 409 });
+  for (const [index, { buyer, created, checkout }] of checkouts.entries()) {
+    const paymentId = `pay_${checkout.razorpayOrderId}`;
+    const signature = createHmac("sha256", razorpayKeySecret).update(`${checkout.razorpayOrderId}|${paymentId}`).digest("hex");
+    await request(`orders/${created.id}/verify`, { method: "POST", user: buyer, body: { razorpay_order_id: checkout.razorpayOrderId, razorpay_payment_id: paymentId, razorpay_signature: signature } });
+    const listing = (await request(`listings/${multiCopy.id}`)).result.listing;
+    assert.equal(listing.availableQuantity, 1 - index);
+    assert.equal(listing.status, index === 0 ? "active" : "sold");
+  }
+  const multiDonation = (await request("listings", {
+    method: "POST", user: "user-tanvi", expected: 201,
+    body: { kind: "donation", isbn: "1234567890123", title: "Two donation copies", author: "BookCycle", category: "Fiction", condition: "Good", availableQuantity: 2, images: [] },
+  })).result.listing;
+  for (const [index, requester] of buyers.entries()) {
+    const donationRequest = (await request("donation-requests", { method: "POST", user: requester, expected: 201, body: { listingId: multiDonation.id, message: "Please" } })).result.request;
+    await request(`donation-requests/${donationRequest.id}`, { method: "PATCH", user: requester, body: { status: "received" }, expected: 409 });
+    await request(`donation-requests/${donationRequest.id}`, { method: "PATCH", user: "user-tanvi", body: { status: "accepted" } });
+    await request(`donation-requests/${donationRequest.id}`, { method: "PATCH", user: "user-tanvi", body: { status: "received" }, expected: 403 });
+    const received = (await request(`donation-requests/${donationRequest.id}`, { method: "PATCH", user: requester, body: { status: "received" } })).result.request;
+    assert.equal(received.status, "received");
+    assert.ok(received.receivedAt);
+    assert.equal((await request("donation-requests", { user: requester })).result.requests.find((item) => item.id === donationRequest.id).status, "received");
+    assert.equal((await request("admin/donationRequests", { admin: true })).result.donationRequests.find((item) => item.id === donationRequest.id).status, "received");
+    await request(`donation-requests/${donationRequest.id}`, { method: "PATCH", user: requester, body: { status: "received" }, expected: 409 });
+    const listing = (await request(`listings/${multiDonation.id}`)).result.listing;
+    assert.equal(listing.availableQuantity, 1 - index);
+    assert.equal(listing.status, index === 0 ? "active" : "sold");
+  }
 
   await request("admin/users/user-aarav/suspend", {
     method: "POST",
@@ -562,7 +509,7 @@ try {
     })
   ).result;
   const snapshot = JSON.parse(await readFile(testDataFile, "utf8"));
-  snapshot.listings.find((item) => item.id === sale.id).reservedUntil =
+  snapshot.orders.find((item) => item.id === first.id).reservedUntil =
     "2000-01-01T00:00:00.000Z";
   await writeFile(testDataFile, JSON.stringify(snapshot));
   const secondCheckout = (

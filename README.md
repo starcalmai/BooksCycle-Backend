@@ -21,11 +21,9 @@ Run `npm run seed:test` to add three clearly named `Dummy1`–`Dummy3` seller re
 
 ## API and payment behavior
 
-The API is under `/api/v1`. It supports Google and username/password auth, users, seller registration, listings, photos, direct chats, orders, reviews, donation requests, wishlist entries, BookCycle Wallet, FAQ answers, support queries and reports. Passwords are stored as salted scrypt hashes; password hashes are never included in user API responses. Admin routes require an admin session.
+The API is under `/api/v1`. It supports Google and username/password auth, users, seller registration, listings with available copy counts, photos, direct chats, orders, reviews, donation requests, wishlist entries, FAQ answers, support queries and reports. Passwords are stored as salted scrypt hashes; password hashes are never included in user API responses. Admin routes require an admin session.
 
-Profiles, addresses, account identities, password hashes, wishlists, wallet balances and transactions, listings, chats, orders, reviews and support records use the same MongoDB state when `MONGODB_URI` is configured. Signing out only deletes the app's local session token. Guest browsing is not persisted as a user account.
-
-The wallet can be recharged via signed Razorpay checkout or credited by an admin in Users or Sellers. The admin credit form requires an amount and reason and writes a wallet transaction. A wallet checkout atomically debits the buyer's balance, credits the seller with the book price, records both transactions and marks the order paid. The buyer pays the existing 0.15% platform fee. Razorpay checkout must have live or test keys before user recharge works; admin credit works without those keys.
+Profiles, addresses, account identities, password hashes, wishlists, listings, chats, orders, reviews and support records use the same MongoDB state when `MONGODB_URI` is configured. Signing out only deletes the app's local session token. Guest browsing is not persisted as a user account.
 
 Checkout uses Razorpay. The backend creates a provider order at `POST /api/v1/orders/:id/checkout`, returns only the public Key ID, verifies the checkout signature at `POST /api/v1/orders/:id/verify`, checks the provider payment and captures it before placing the order. `POST /api/v1/payments/razorpay/webhook` accepts a signed `payment.captured` event for asynchronous confirmation. The old dummy `/pay` endpoint is gone. With placeholder keys, checkout returns 503 and cannot mark an order paid.
 
@@ -43,4 +41,4 @@ npx next build --webpack
 npm run smoke:admin
 ```
 
-`npm run smoke:admin` starts a production server with isolated local data and a local Razorpay mock. It verifies password sign-in, saved profile and wishlist data, wallet credit, wallet checkout, idempotent recharge, signature rejection, capture, the main marketplace flow, and admin APIs without contacting Atlas or charging anyone.
+`npm run smoke:admin` starts a production server with isolated local data and a local Razorpay mock. It verifies password sign-in, saved profile and wishlist data, copy quantities, payment signature rejection and capture, the main marketplace flow, and admin APIs without contacting Atlas or charging anyone.

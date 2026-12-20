@@ -46,6 +46,7 @@ async function api<T>(route: string, options?: RequestInit): Promise<T> {
 export default function AdminPage() {
   const [session, setSession] = useState<{ authenticated: boolean; configured: boolean } | null>(null);
   const [section, setSection] = useState<Section>("overview");
+  const [menuOpen, setMenuOpen] = useState(false);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [selected, setSelected] = useState<Row | null>(null);
@@ -56,8 +57,6 @@ export default function AdminPage() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [reply, setReply] = useState("");
-  const [creditAmount, setCreditAmount] = useState("");
-  const [creditReason, setCreditReason] = useState("");
   const [faqDraft, setFaqDraft] = useState<FaqDraft>(emptyFaq);
 
   const load = useCallback(async (current: Section) => {
@@ -99,17 +98,6 @@ export default function AdminPage() {
     catch (cause) { setError(cause instanceof Error ? cause.message : "Response could not be saved."); }
     finally { setBusy(false); }
   }
-  async function creditWallet(event: FormEvent) {
-    event.preventDefault(); if (!selected) return;
-    const amountPaise = Math.round(Number(creditAmount) * 100);
-    if (!Number.isSafeInteger(amountPaise) || amountPaise < 100 || amountPaise > 1_000_000) { setError("Enter an amount from ₹1 to ₹10,000."); return; }
-    setBusy(true); setError("");
-    try {
-      const result = await api<{ user: Row }>(`admin/users/${selected.id}/wallet-credit`, { method: "POST", body: JSON.stringify({ amountPaise, reason: creditReason.trim() }) });
-      setSelected({ ...selected, ...result.user }); setCreditAmount(""); setCreditReason(""); await load(section);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Wallet credit failed."); }
-    finally { setBusy(false); }
-  }
   async function saveFaq(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError("");
     const editing = !!selected?.id;
@@ -127,10 +115,10 @@ export default function AdminPage() {
     finally { setBusy(false); }
   }
   function selectRow(row: Row) {
-    setSelected(row); setReply(str(row.response)); setCreditAmount(""); setCreditReason(""); setError("");
+    setSelected(row); setReply(str(row.response)); setError("");
     if (section === "faqs") setFaqDraft({ topic: str(row.topic), question: str(row.question), answer: str(row.answer), keywords: Array.isArray(row.keywords) ? row.keywords.join(", ") : "" });
   }
-  function navigate(next: Section, query = "") { setSection(next); setSelected(null); setSearch(query); setFilter("all"); }
+  function navigate(next: Section, query = "") { setSection(next); setSelected(null); setSearch(query); setFilter("all"); setMenuOpen(false); }
 
   const filtered = useMemo(() => rows.filter((row) => {
     const matchesFilter = filter === "all" || str(row.status) === filter || str(row.kind) === filter || str(row.topic) === filter || (filter === "seller" && row.seller === true) || (filter === "buyer" && row.seller === false);
@@ -142,7 +130,7 @@ export default function AdminPage() {
   if (!session.authenticated) return <main className="login-page"><div className="login-visual"><div className="brand-mark">B<span>↻</span></div><span className="eyebrow">BOOKCYCLE CONTROL</span><h1>A clearer view of your marketplace.</h1><p>Manage the people, books, orders and conversations that keep BookCycle trusted.</p><div className="visual-lines"><i/><i/><i/></div></div><div className="login-side"><div className="login-panel"><div className="small-brand"><span className="small-mark">B</span> BookCycle <b>Control</b></div><h2>Welcome back</h2><p>Sign in with your admin ID and password to continue.</p>{!session.configured && <div className="setup-note">Admin access needs <code>ADMIN_EMAIL</code>, <code>ADMIN_PASSWORD</code> and <code>SESSION_SECRET</code> in <code>.env.local</code>.</div>}<form onSubmit={login}><label>Admin ID or email<input value={identifier} onChange={(event) => setIdentifier(event.target.value)} type="text" autoComplete="username" required /></label><label>Password<input value={password} onChange={(event) => setPassword(event.target.value)} type="password" autoComplete="current-password" required /></label>{error && <div className="error-box">{error}</div>}<button className="primary-button" disabled={busy || !session.configured}>{busy ? "Signing in…" : "Sign in to control"}</button></form><small>Restricted to authorized BookCycle administrators.</small></div></div></main>;
 
   return <div className="admin-shell">
-    <aside className="sidebar"><div className="sidebar-brand"><div className="small-mark">B</div><div><strong>BookCycle</strong><span>CONTROL CENTER</span></div></div><div className="workspace-label">WORKSPACE</div><nav aria-label="Admin navigation">{nav.map((item) => <button key={item.id} className={`nav-item ${section === item.id ? "active" : ""}`} onClick={() => navigate(item.id)}><span className="nav-icon">{item.icon}</span>{item.title}{item.id === "reports" && !!dashboard?.stats.openReports && <span className="nav-count">{dashboard.stats.openReports}</span>}</button>)}</nav><div className="sidebar-footer"><div className="admin-avatar">AD</div><div><strong>Administrator</strong><span>BookCycle team</span></div><button onClick={logout} title="Sign out" aria-label="Sign out">↗</button></div></aside>
+    <aside className={`sidebar${menuOpen ? " sidebar-open" : ""}`}><div className="sidebar-brand"><div className="small-mark">B</div><div><strong>BookCycle</strong><span>CONTROL CENTER</span></div><button className="mobile-menu-toggle" aria-label={menuOpen ? "Close navigation" : "Open navigation"} aria-expanded={menuOpen} aria-controls="admin-navigation" onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? "×" : "☰"}</button></div><div className="workspace-label">WORKSPACE</div><nav id="admin-navigation" aria-label="Admin navigation">{nav.map((item) => <button key={item.id} className={`nav-item ${section === item.id ? "active" : ""}`} onClick={() => navigate(item.id)}><span className="nav-icon">{item.icon}</span>{item.title}{item.id === "reports" && !!dashboard?.stats.openReports && <span className="nav-count">{dashboard.stats.openReports}</span>}</button>)}</nav><div className="sidebar-footer"><div className="admin-avatar">AD</div><div><strong>Administrator</strong><span>BookCycle team</span></div><button onClick={logout} title="Sign out" aria-label="Sign out">↗</button></div></aside>
     <div className="main-area"><header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>{currentTitle}</strong></div><div className="top-actions"><span className="sample-tag">{dashboard?.containsDemoRecords ? "Includes demo records" : "Live records"}</span><span className="top-avatar">AD</span></div></header><main className="content"><div className="page-heading"><div><div className="eyebrow">MARKETPLACE OPERATIONS</div><h1>{section === "overview" ? "Marketplace overview" : currentTitle}</h1><p>{section === "overview" ? "Counts from the current BookCycle data store." : subtitle(section)}</p></div><div className="heading-actions"><span className="date-pill">◷ {new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}</span><button className="refresh-button" onClick={() => load(section).catch((cause) => setError(cause.message))}>↻ Refresh</button></div></div>{error && <div className="error-box">{error}</div>}
       {section === "overview" ? <Overview data={dashboard} navigate={navigate} /> : <><div className="table-tools"><div className="table-filters"><div className="search-box"><span>⌕</span><input aria-label={`Search ${currentTitle}`} placeholder={`Search ${currentTitle.toLowerCase()}...`} value={search} onChange={(event) => setSearch(event.target.value)} /></div><select aria-label="Filter results" value={filter} onChange={(event) => setFilter(event.target.value)}><option value="all">All</option>{filterOptions(section, rows).map((item) => <option key={item} value={item}>{titleCase(item)}</option>)}</select></div><div className="table-count"><span>{filtered.length} records</span>{section === "faqs" && <button className="primary-button" onClick={() => { setFaqDraft(emptyFaq); setSelected({ id: "" }); }}>Add FAQ</button>}</div></div><DataTable section={section} rows={filtered} select={selectRow} /></>}
       <footer className="content-footer">BookCycle Control · BookCycle API <span>Marketplace operations</span></footer>
@@ -155,7 +143,6 @@ export default function AdminPage() {
         {section === "orders" && Array.isArray(selected.history) && <div className="drawer-subsection"><h3>Simulated tracking history</h3>{(selected.history as Row[]).map((event, index) => <div className="related-row" key={index}>{str(event.label)} · {shortDate(event.at)}</div>)}</div>}
         {section === "reports" && selected.target && <div className="drawer-subsection"><h3>Reported {str(selected.targetType)}</h3><div className="drawer-fields">{Object.entries(selected.target as Row).filter(([key, value]) => !["googleSub", "images", "history"].includes(key) && (typeof value === "string" || typeof value === "number")).map(([key, value]) => <div key={key}><span>{titleCase(key)}</span><strong>{str(value)}</strong></div>)}</div></div>}
         {section === "queries" && <form className="admin-form" onSubmit={submitReply}><label>Response to user<textarea value={reply} onChange={(event) => setReply(event.target.value)} required maxLength={2000} rows={5} /></label><p className="form-note">Saved to the query record and available through the user query API. The Flutter app does not yet display replies.</p><button className="primary-button" disabled={busy}>Save response & resolve</button></form>}
-        {(section === "users" || section === "sellers") && selected.status === "active" && <form className="admin-form" onSubmit={creditWallet}><h3>Credit BookCycle Wallet</h3><p className="form-note">Current balance: {money(selected.walletPaise)}. Each credit is recorded in the wallet activity.</p><label>Amount (₹)<input type="number" min="1" max="10000" step="0.01" value={creditAmount} onChange={(event) => setCreditAmount(event.target.value)} required /></label><label>Reason<input value={creditReason} onChange={(event) => setCreditReason(event.target.value)} maxLength={200} required placeholder="e.g. Presentation backup" /></label><button className="primary-button" disabled={busy}>Credit wallet</button></form>}
         <div className="drawer-actions">
           {(section === "users" || section === "sellers") && selected.status === "active" && <button className="secondary-button" disabled={busy} onClick={() => act(`admin/users/${selected.id}/suspend`, `Suspend ${selected.name}? Their account and listings will be unavailable while suspended.`)}>Suspend user</button>}
           {(section === "users" || section === "sellers") && selected.status !== "removed" && <button className="danger-button" disabled={busy} onClick={() => act(`admin/users/${selected.id}/remove`, `Remove ${selected.name}'s access and active listings?`)}>Remove user access</button>}
@@ -180,7 +167,7 @@ function filterOptions(section: Section, rows: Row[]): string[] {
   if (section === "faqs") return [...new Set(rows.map((row) => str(row.topic)))].sort();
   if (section === "listings") return ["active", "sold", "removed", "sale", "donation"];
   if (section === "orders") return ["pending_payment", "placed", "confirmed", "cancelled"];
-  if (section === "donationRequests") return ["pending", "accepted", "declined"];
+  if (section === "donationRequests") return ["pending", "accepted", "received", "declined"];
   if (section === "reports") return ["open", "reviewed", "dismissed"];
   if (section === "queries") return ["open", "resolved"];
   if (section === "reviews") return ["active", "removed"];
@@ -220,14 +207,14 @@ function DataTable({ section, rows, select }: { section: Section; rows: Row[]; s
   const columns: Record<Exclude<Section, "overview">, { title: string; value: (row: Row) => ReactNode }[]> = {
     users: [{ title: "User", value: person }, { title: "Role", value: (row) => row.seller ? "Seller" : "Buyer" }, { title: "Area", value: (row) => str(row.area) || "—" }, { title: "Listings", value: (row) => str(row.listingCount) }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
     sellers: [{ title: "Seller", value: person }, { title: "Active listings", value: (row) => str(row.activeListings) }, { title: "Orders", value: (row) => str(row.orderCount) }, { title: "Rating", value: (row) => row.rating == null ? "—" : `${row.rating} / 5` }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
-    listings: [{ title: "Book", value: book }, { title: "Seller", value: (row) => str((row.seller as Row | undefined)?.name) }, { title: "Type", value: (row) => titleCase(row.kind) }, { title: "Price", value: (row) => row.kind === "donation" ? "Free" : money(row.pricePaise) }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
+    listings: [{ title: "Book", value: book }, { title: "Seller", value: (row) => str((row.seller as Row | undefined)?.name) }, { title: "Type", value: (row) => titleCase(row.kind) }, { title: "Price", value: (row) => row.kind === "donation" ? "Free" : money(row.pricePaise) }, { title: "Available", value: (row) => str(row.availableQuantity ?? 0) }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
     orders: [{ title: "Book / reference", value: (row) => <div className="stacked"><strong>{str((row.listing as Row | undefined)?.title)}</strong><small>{str(row.trackingNumber)}</small></div> }, { title: "Buyer", value: (row) => str(row.buyer) }, { title: "Seller", value: (row) => str(row.seller) }, { title: "Payment", value: (row) => <Badge value={row.paymentStatus} /> }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
-    donations: [{ title: "Book", value: book }, { title: "Donor", value: (row) => str((row.seller as Row | undefined)?.name) }, { title: "Requests", value: (row) => str(row.requestCount) }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
+    donations: [{ title: "Book", value: book }, { title: "Donor", value: (row) => str((row.seller as Row | undefined)?.name) }, { title: "Available", value: (row) => str(row.availableQuantity ?? 0) }, { title: "Requests", value: (row) => str(row.requestCount) }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
     donationRequests: [{ title: "Book", value: (row) => str(row.listingTitle) }, { title: "Requester", value: (row) => str(row.requester) }, { title: "Donor", value: (row) => str(row.donor) }, { title: "Date", value: (row) => shortDate(row.createdAt) }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
     queries: [{ title: "Subject", value: (row) => <div className="stacked"><strong>{str(row.subject)}</strong><small>{str(row.message).slice(0, 78)}</small></div> }, { title: "From", value: (row) => str(row.user) }, { title: "Received", value: (row) => shortDate(row.createdAt) }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
     reports: [{ title: "Reason", value: (row) => <div className="stacked"><strong>{str(row.reason)}</strong><small>{str(row.details).slice(0, 78)}</small></div> }, { title: "Target", value: (row) => titleCase(row.targetType) }, { title: "Reported by", value: (row) => str(row.reporter) }, { title: "Received", value: (row) => shortDate(row.createdAt) }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
     reviews: [{ title: "Book", value: (row) => str(row.listingTitle) }, { title: "Reviewer", value: (row) => str(row.reviewer) }, { title: "Seller", value: (row) => str(row.seller) }, { title: "Rating", value: (row) => `${row.rating} / 5` }, { title: "Status", value: (row) => <Badge value={row.status} /> }],
     faqs: [{ title: "Topic", value: (row) => str(row.topic) }, { title: "Question", value: (row) => <div className="stacked"><strong>{str(row.question)}</strong><small>{str(row.answer).slice(0, 90)}</small></div> }, { title: "Keywords", value: (row) => Array.isArray(row.keywords) ? row.keywords.join(", ") : "" }],
   };
-  return <div className="table-card"><div className="table-scroll"><table><thead><tr>{columns[section].map((column) => <th key={column.title}>{column.title}</th>)}<th /></tr></thead><tbody>{rows.map((row) => <tr key={str(row.id)} onClick={() => select(row)} tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") select(row); }}>{columns[section].map((column) => <td key={column.title}>{column.value(row)}</td>)}<td className="row-arrow">→</td></tr>)}</tbody></table></div>{!rows.length && <div className="empty-state">No matching records found.</div>}</div>;
+  return <div className="table-card"><div className="table-scroll"><table><thead><tr>{columns[section].map((column) => <th key={column.title}>{column.title}</th>)}<th /></tr></thead><tbody>{rows.map((row) => <tr key={str(row.id)} onClick={() => select(row)} tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(row); } }}>{columns[section].map((column) => <td data-label={column.title} key={column.title}>{column.value(row)}</td>)}<td className="row-arrow">→</td></tr>)}</tbody></table></div>{!rows.length && <div className="empty-state">No matching records found.</div>}</div>;
 }

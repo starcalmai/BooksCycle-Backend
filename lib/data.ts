@@ -21,11 +21,7 @@ export type User = {
   status: "active" | "suspended" | "removed";
   joinedAt: string;
   wishlist?: string[];
-  walletPaise?: number;
 };
-
-export type WalletTransaction = { id: string; userId: string; amountPaise: number; kind: "admin_credit" | "recharge" | "purchase" | "sale"; reference: string; createdAt: string };
-export type WalletTopup = { id: string; userId: string; amountPaise: number; razorpayOrderId?: string; razorpayPaymentId?: string; status: "pending" | "credited"; createdAt: string };
 
 export type Listing = {
   id: string;
@@ -41,6 +37,7 @@ export type Listing = {
   pricePaise: number;
   mrpPaise: number;
   images: string[];
+  availableQuantity?: number;
   status: "active" | "sold" | "removed";
   createdAt: string;
   reservedByOrderId?: string;
@@ -72,7 +69,8 @@ export type Order = {
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
   razorpayRefundId?: string;
-  paymentMethod?: "razorpay" | "wallet";
+  reservedUntil?: string;
+  paymentMethod?: "razorpay";
 };
 
 export type Review = {
@@ -92,7 +90,8 @@ export type DonationRequest = {
   listingId: string;
   requesterId: string;
   message: string;
-  status: "pending" | "accepted" | "declined";
+  status: "pending" | "accepted" | "declined" | "received";
+  receivedAt?: string;
   createdAt: string;
 };
 
@@ -128,8 +127,6 @@ export type Database = {
   queries: Query[];
   reports: Report[];
   faqs: Faq[];
-  walletTransactions: WalletTransaction[];
-  walletTopups: WalletTopup[];
 };
 
 const dataFile = process.env.BOOKCYCLE_DATA_FILE || path.join(process.cwd(), "data", "bookcycle.json");
@@ -160,8 +157,6 @@ function initialData(): Database {
       { id: "report-sample-1", reporterId: "user-meera", targetType: "listing", targetId: "listing-physics", reason: "Listing details need review", details: "Please check the condition described in this listing.", status: "open", createdAt: sampleDate },
     ],
     faqs: defaultFaqs.map((faq) => ({ ...faq, keywords: [...faq.keywords] })),
-    walletTransactions: [],
-    walletTopups: [],
   };
 }
 
@@ -169,8 +164,25 @@ function normalize(data: Database): Database {
   // Existing local files predate editable FAQs. Preserve their records and add
   // the default FAQ catalog only until an admin saves an explicit catalog.
   if (!Array.isArray(data.faqs)) data.faqs = defaultFaqs.map((faq) => ({ ...faq, keywords: [...faq.keywords] }));
-  data.walletTransactions ??= [];
-  data.walletTopups ??= [];
+  const outdatedAnswers: Record<string, string> = {
+    payment: "The current payment flow is a demonstration. It shows the full order total and a simulated confirmation. Real payments will become available when a payment gateway is connected.",
+    order: "Open Profile, then My orders. Tap an order to see its status and BookCycle tracking reference. Delivery is arranged with the seller, so this is a status reference rather than a courier tracking number.",
+    refund: "Please contact support with your order number. Refund and cancellation rules will be finalized before live payments are enabled.",
+  };
+  for (const faq of data.faqs) {
+    if (faq.answer === outdatedAnswers[faq.id]) faq.answer = defaultFaqs.find((item) => item.id === faq.id)!.answer;
+  }
+  for (const listing of data.listings) {
+    if (!Number.isSafeInteger(listing.availableQuantity) || (listing.availableQuantity ?? -1) < 0) {
+      listing.availableQuantity = listing.status === "active" ? 1 : 0;
+    }
+    if (listing.reservedByOrderId && listing.reservedUntil) {
+      const order = data.orders.find((item) => item.id === listing.reservedByOrderId && item.status === "pending_payment");
+      if (order && !order.reservedUntil && listing.reservedUntil > new Date().toISOString()) order.reservedUntil = listing.reservedUntil;
+      delete listing.reservedByOrderId;
+      delete listing.reservedUntil;
+    }
+  }
   return data;
 }
 
@@ -179,7 +191,7 @@ let writeQueue: Promise<unknown> = Promise.resolve();
 type MongoState = { _id: string; version: number; data: Database };
 const stateId = "bookcycle";
 function emptyData(): Database {
-  return { users: [], listings: [], chats: [], orders: [], reviews: [], donationRequests: [], queries: [], reports: [], faqs: defaultFaqs.map((faq) => ({ ...faq, keywords: [...faq.keywords] })), walletTransactions: [], walletTopups: [] };
+  return { users: [], listings: [], chats: [], orders: [], reviews: [], donationRequests: [], queries: [], reports: [], faqs: defaultFaqs.map((faq) => ({ ...faq, keywords: [...faq.keywords] })) };
 }
 
 async function stateCollection() {

@@ -54,9 +54,7 @@ async function handle(request: NextRequest, method: string, parts: string[]): Pr
     if (event.event === "payment.captured" && event.payload?.payment?.entity) {
       const payment = event.payload.payment.entity;
       if (payment.status === "captured") {
-        const data = await readDatabase();
-        if (data.walletTopups.some((item) => item.razorpayOrderId === payment.order_id)) await completeTopup(payment);
-        else await completePayment(payment);
+        await completePayment(payment);
       }
     }
     if (event.event === "refund.processed" && event.payload?.refund?.entity?.status === "processed") {
@@ -83,7 +81,7 @@ async function handle(request: NextRequest, method: string, parts: string[]): Pr
     const hash = await passwordHash(password);
     const user = await updateDatabase((db) => {
       if (db.users.some((item) => item.username?.toLowerCase() === username)) fail(409, "Username is already taken.");
-      const item: User = { id: newId("user"), username, passwordHash: hash, name: clean(body.name, 80) || username, email: "", seller: false, status: "active", joinedAt: now(), wishlist: [], walletPaise: 0 };
+      const item: User = { id: newId("user"), username, passwordHash: hash, name: clean(body.name, 80) || username, email: "", seller: false, status: "active", joinedAt: now(), wishlist: [] };
       db.users.push(item);
       return item;
     });
@@ -185,7 +183,6 @@ async function handle(request: NextRequest, method: string, parts: string[]): Pr
       return NextResponse.json({ ids });
     }
   }
-  if (resource === "wallet") return await handleWallet(request, method, id, action, detail);
 
   if (resource === "seller" && method === "POST") {
     const user = await userOrFail(request);
@@ -238,9 +235,11 @@ async function handle(request: NextRequest, method: string, parts: string[]): Pr
     if (!/^(?:\d{10}|\d{13})$/.test(isbn)) fail(400, "Enter a 10 or 13 digit ISBN.");
     const pricePaise = kind === "donation" ? 0 : Math.round(Number(body.price) * 100);
     if (kind === "sale" && (!Number.isSafeInteger(pricePaise) || pricePaise < 100 || pricePaise > 10_000_000)) fail(400, "Enter a price between ₹1 and ₹100,000.");
+    const availableQuantity = Number(body.availableQuantity ?? 1);
+    if (!Number.isSafeInteger(availableQuantity) || availableQuantity < 1 || availableQuantity > 999) fail(400, "Enter an available quantity from 1 to 999.");
     const images = Array.isArray(body.images) ? body.images.filter((image): image is string => typeof image === "string" && /^\/api\/v1\/images\/[a-f0-9-]{36}\.(jpg|png|webp)$/.test(image)).slice(0, 5) : [];
     const listing = await updateDatabase((data) => {
-      const item = { id: newId("listing"), sellerId: user.id, kind, title: required(body.title, "Title", 120), author: required(body.author, "Author", 100), isbn, category: required(body.category, "Category", 80), condition: required(body.condition, "Condition", 30), description: clean(body.description, 1000), area: user.area || "Area not set", pricePaise, mrpPaise: Math.max(0, Math.round(Number(body.mrp || 0) * 100) || 0), images, status: "active" as const, createdAt: now() };
+      const item = { id: newId("listing"), sellerId: user.id, kind, title: required(body.title, "Title", 120), author: required(body.author, "Author", 100), isbn, category: required(body.category, "Category", 80), condition: required(body.condition, "Condition", 30), description: clean(body.description, 1000), area: user.area || "Area not set", pricePaise, mrpPaise: Math.max(0, Math.round(Number(body.mrp || 0) * 100) || 0), images, availableQuantity, status: "active" as const, createdAt: now() };
       data.listings.unshift(item);
       return item;
     });
@@ -256,6 +255,13 @@ async function handle(request: NextRequest, method: string, parts: string[]): Pr
       if (item.status !== "active") fail(409, "This listing can no longer be edited.");
       for (const field of ["title", "author", "category", "condition", "description"] as const) if (body[field] !== undefined) item[field] = clean(body[field], field === "description" ? 1000 : 120);
       if (body.status === "removed") item.status = "removed";
+      if (body.availableQuantity !== undefined) {
+        const quantity = Number(body.availableQuantity);
+        if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 999) fail(400, "Enter an available quantity from 1 to 999.");
+        const reserved = data.orders.filter((order) => order.listingId === item.id && order.status === "pending_payment" && !!order.reservedUntil && order.reservedUntil > now()).length;
+        if (quantity < reserved) fail(409, "Quantity cannot be less than active checkouts.");
+        item.availableQuantity = quantity;
+      }
       if (body.price !== undefined && item.kind === "sale") {
         const paise = Math.round(Number(body.price) * 100);
         if (!Number.isSafeInteger(paise) || paise < 100) fail(400, "Enter a valid price.");
@@ -341,62 +347,6 @@ async function handleChats(request: NextRequest, method: string, id?: string, ac
   fail(404, "Chat endpoint not found.");
 }
 
-async function handleWallet(request: NextRequest, method: string, id?: string, action?: string, detail?: string) {
-  const user = await userOrFail(request);
-  if (!id && method === "GET") {
-    const db = await readDatabase();
-    return NextResponse.json({ balancePaise: db.users.find((item) => item.id === user.id)?.walletPaise ?? 0, transactions: db.walletTransactions.filter((item) => item.userId === user.id).slice(0, 50) });
-  }
-  if (id === "recharge" && !action && method === "POST") {
-    const body = await json(request);
-    const amountPaise = Number(body.amountPaise);
-    if (!Number.isSafeInteger(amountPaise) || amountPaise < 1000 || amountPaise > 1_000_000) fail(400, "Recharge between ₹10 and ₹10,000.");
-    const keyId = publicKey();
-    const topup = await updateDatabase((db) => {
-      const item = { id: newId("topup"), userId: user.id, amountPaise, status: "pending" as const, createdAt: now() };
-      db.walletTopups.push(item);
-      return item;
-    });
-    const created = await createRazorpayOrder(topup.id, amountPaise);
-    if (!created.id || created.amount !== amountPaise || created.currency !== "INR") fail(502, "Razorpay returned an invalid recharge order.");
-    await updateDatabase((db) => { db.walletTopups.find((item) => item.id === topup.id)!.razorpayOrderId = created.id; });
-    return NextResponse.json({ topupId: topup.id, keyId, razorpayOrderId: created.id, amountPaise, currency: "INR", name: "BookCycle Wallet", description: "Wallet recharge", email: user.email });
-  }
-  if (id === "recharge" && action && detail === "verify" && method === "POST") {
-    const body = await json(request);
-    const topup = (await readDatabase()).walletTopups.find((item) => item.id === action && item.userId === user.id);
-    if (!topup) fail(404, "Recharge not found.");
-    const orderId = required(body.razorpay_order_id, "Razorpay order ID", 100);
-    const paymentId = required(body.razorpay_payment_id, "Payment ID", 100);
-    const signature = required(body.razorpay_signature, "Payment signature", 200);
-    if (!topup.razorpayOrderId || topup.razorpayOrderId !== orderId || !verifyCheckout(orderId, paymentId, signature)) fail(400, "Recharge verification failed.");
-    let payment = await fetchPayment(paymentId);
-    if (payment.order_id !== orderId || payment.amount !== topup.amountPaise || payment.currency !== "INR") fail(400, "Recharge amount does not match.");
-    payment = await capturePayment(payment);
-    if (payment.status !== "captured") fail(409, "Recharge payment has not been captured.");
-    const credited = await completeTopup(payment);
-    return NextResponse.json({ balancePaise: credited.walletPaise ?? 0 });
-  }
-  fail(404, "Wallet endpoint not found.");
-}
-
-async function completeTopup(payment: RazorpayPayment) {
-  return updateDatabase((db) => {
-    const topup = db.walletTopups.find((item) => item.razorpayOrderId === payment.order_id);
-    if (!topup || payment.amount !== topup.amountPaise || payment.currency !== "INR" || payment.status !== "captured") fail(400, "Recharge payment does not match.");
-    const owner = db.users.find((item) => item.id === topup.userId)!;
-    if (topup.status === "credited") {
-      if (topup.razorpayPaymentId !== payment.id) fail(409, "Recharge already used another payment.");
-      return owner;
-    }
-    topup.status = "credited";
-    topup.razorpayPaymentId = payment.id;
-    owner.walletPaise = (owner.walletPaise ?? 0) + topup.amountPaise;
-    db.walletTransactions.unshift({ id: newId("wallet-txn"), userId: owner.id, amountPaise: topup.amountPaise, kind: "recharge", reference: payment.id, createdAt: now() });
-    return owner;
-  });
-}
-
 async function handleOrders(request: NextRequest, method: string, id?: string, action?: string) {
   const user = await userOrFail(request);
   if (!id && method === "GET") {
@@ -408,7 +358,7 @@ async function handleOrders(request: NextRequest, method: string, id?: string, a
     const handover: "pickup" | "delivery" = body.handover === "delivery" ? "delivery" : "pickup";
     const order = await updateDatabase((data) => {
       const listing = data.listings.find((item) => item.id === body.listingId && item.kind === "sale" && item.status === "active" && data.users.some((seller) => seller.id === item.sellerId && seller.status === "active"));
-      if (!listing) fail(404, "This book is not available for purchase.");
+      if (!listing || !listing.availableQuantity) fail(404, "This book is not available for purchase.");
       if (listing.sellerId === user.id) fail(400, "You cannot buy your own listing.");
       const existing = data.orders.find((item) => item.listingId === listing.id && item.buyerId === user.id && item.status === "pending_payment");
       if (existing) return existing;
@@ -432,11 +382,13 @@ async function handleOrders(request: NextRequest, method: string, id?: string, a
     if (order.status !== "pending_payment") fail(409, "This order has already been processed.");
     const keyId = publicKey();
     await updateDatabase((db) => {
-      const listing = db.listings.find((item) => item.id === order.listingId && item.status === "active");
+      const current = db.orders.find((item) => item.id === id && item.buyerId === user.id);
+      if (!current || current.status !== "pending_payment") fail(409, "This order has already been processed.");
+      const listing = db.listings.find((item) => item.id === current.listingId && item.status === "active");
       if (!listing) fail(409, "This book is no longer available.");
-      if (listing.reservedByOrderId && listing.reservedByOrderId !== order.id && listing.reservedUntil && listing.reservedUntil > now()) fail(409, "Another buyer is checking out this book. Try again shortly.");
-      listing.reservedByOrderId = order.id;
-      listing.reservedUntil = new Date(Date.now() + 15 * 60_000).toISOString();
+      const activeReservations = db.orders.filter((candidate) => candidate.listingId === listing.id && candidate.id !== current.id && candidate.status === "pending_payment" && !!candidate.reservedUntil && candidate.reservedUntil > now()).length;
+      if ((listing.availableQuantity ?? 0) <= activeReservations) fail(409, "All available copies are being checked out. Try again shortly.");
+      current.reservedUntil = new Date(Date.now() + 15 * 60_000).toISOString();
     });
     let razorpayOrderId = order.razorpayOrderId;
     if (!razorpayOrderId) {
@@ -469,29 +421,6 @@ async function handleOrders(request: NextRequest, method: string, id?: string, a
     if (completed.paymentStatus !== "paid" || completed.razorpayPaymentId !== payment.id) fail(409, "Book unavailable after payment. A refund has been initiated; contact support if it is delayed.");
     return NextResponse.json({ order: completed });
   }
-  if (id && action === "wallet-pay" && method === "POST") {
-    const order = await updateDatabase((db) => {
-      const item = db.orders.find((candidate) => candidate.id === id && candidate.buyerId === user.id);
-      if (!item) fail(404, "Order not found.");
-      if (item.status !== "pending_payment") fail(409, "This order has already been processed.");
-      if (item.razorpayOrderId) fail(409, "Razorpay checkout has already started for this order. Complete that payment or contact support.");
-      const buyer = db.users.find((candidate) => candidate.id === user.id)!;
-      if ((buyer.walletPaise ?? 0) < item.totalPaise) fail(409, "Wallet balance is too low. Recharge or use Razorpay.");
-      const listing = db.listings.find((candidate) => candidate.id === item.listingId && candidate.status === "active");
-      if (!listing || (listing.reservedByOrderId && listing.reservedByOrderId !== item.id && listing.reservedUntil && listing.reservedUntil > now())) fail(409, "This book is no longer available.");
-      const seller = db.users.find((candidate) => candidate.id === item.sellerId)!;
-      if (seller.status !== "active") fail(409, "This seller is not available.");
-      buyer.walletPaise = (buyer.walletPaise ?? 0) - item.totalPaise;
-      seller.walletPaise = (seller.walletPaise ?? 0) + item.amountPaise;
-      item.paymentStatus = "paid"; item.paymentMethod = "wallet"; item.status = "placed";
-      item.history.push({ label: "Paid with BookCycle Wallet", at: now() });
-      listing.status = "sold"; delete listing.reservedByOrderId; delete listing.reservedUntil;
-      db.walletTransactions.unshift({ id: newId("wallet-txn"), userId: buyer.id, amountPaise: -item.totalPaise, kind: "purchase", reference: item.id, createdAt: now() });
-      db.walletTransactions.unshift({ id: newId("wallet-txn"), userId: seller.id, amountPaise: item.amountPaise, kind: "sale", reference: item.id, createdAt: now() });
-      return item;
-    });
-    return NextResponse.json({ order });
-  }
   if (id && action === "confirm" && method === "POST") {
     const order = await updateDatabase((data) => {
       const item = data.orders.find((candidate) => candidate.id === id && candidate.buyerId === user.id);
@@ -514,16 +443,20 @@ async function completePayment(payment: RazorpayPayment) {
       if (order.razorpayPaymentId !== payment.id) fail(409, "Order already has another payment.");
       return order;
     }
-    const listing = data.listings.find((item) => item.id === order.listingId && item.status === "active" && (!item.reservedByOrderId || item.reservedByOrderId === order.id || !item.reservedUntil || item.reservedUntil <= now()));
+    const listing = data.listings.find((item) => item.id === order.listingId && item.status === "active" && (item.availableQuantity ?? 0) > 0);
     if (!listing) fail(409, "Book became unavailable after payment. Contact support for a refund.");
+    const otherReservations = data.orders.filter((item) => item.id !== order.id && item.listingId === listing.id && item.status === "pending_payment" && !!item.reservedUntil && item.reservedUntil > now()).length;
+    if (!order.reservedUntil || order.reservedUntil <= now()) {
+      if ((listing.availableQuantity ?? 0) <= otherReservations) fail(409, "Book became unavailable after payment. Contact support for a refund.");
+    }
     order.paymentStatus = "paid";
     order.paymentMethod = "razorpay";
     order.razorpayPaymentId = payment.id;
     order.status = "placed";
     order.history.push({ label: "Razorpay payment captured", at: now() });
-    listing.status = "sold";
-    delete listing.reservedByOrderId;
-    delete listing.reservedUntil;
+    listing.availableQuantity = (listing.availableQuantity ?? 0) - 1;
+    if (listing.availableQuantity === 0) listing.status = "sold";
+    delete order.reservedUntil;
     return order;
   }); } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 409) throw error;
@@ -533,6 +466,7 @@ async function completePayment(payment: RazorpayPayment) {
       if (order.paymentStatus === "paid" || order.paymentStatus === "refunded" || order.paymentStatus === "refund_pending") return order;
       order.paymentStatus = "refund_pending";
       order.status = "cancelled";
+      delete order.reservedUntil;
       order.razorpayPaymentId = payment.id;
       order.history.push({ label: "Book unavailable; refund requested", at: now() });
       return order;
@@ -589,7 +523,7 @@ async function handleDonations(request: NextRequest, method: string, id?: string
     const body = await json(request);
     const donation = await updateDatabase((data) => {
       const listing = data.listings.find((item) => item.id === body.listingId && item.kind === "donation" && item.status === "active" && data.users.some((seller) => seller.id === item.sellerId && seller.status === "active"));
-      if (!listing) fail(404, "Donation not available.");
+      if (!listing || !listing.availableQuantity) fail(404, "Donation not available.");
       if (listing.sellerId === user.id) fail(400, "You cannot request your own donation.");
       if (data.donationRequests.some((item) => item.listingId === listing.id && item.requesterId === user.id && item.status !== "declined")) fail(409, "You have already requested this book.");
       const item = { id: newId("donation"), listingId: listing.id, requesterId: user.id, message: required(body.message, "Message", 500), status: "pending" as const, createdAt: now() };
@@ -599,16 +533,27 @@ async function handleDonations(request: NextRequest, method: string, id?: string
   }
   if (id && method === "PATCH") {
     const body = await json(request);
-    if (body.status !== "accepted" && body.status !== "declined") fail(400, "Choose accepted or declined.");
+    if (body.status !== "accepted" && body.status !== "declined" && body.status !== "received") fail(400, "Choose accepted, declined or received.");
     const donation = await updateDatabase((data) => {
       const item = data.donationRequests.find((candidate) => candidate.id === id);
-      const listing = data.listings.find((candidate) => candidate.id === item?.listingId && candidate.sellerId === user.id);
+      const listing = data.listings.find((candidate) => candidate.id === item?.listingId);
       if (!item || !listing) fail(404, "Donation request not found.");
-      if (item.status !== "pending" || listing.status !== "active") fail(409, "This request is already closed.");
+      if (body.status === "received") {
+        if (item.requesterId !== user.id) fail(403, "Only the recipient can confirm receipt.");
+        if (item.status !== "accepted") fail(409, "Only accepted donations can be marked received.");
+        item.status = "received";
+        item.receivedAt = now();
+        return item;
+      }
+      if (listing.sellerId !== user.id) fail(403, "Only the donor can decide this request.");
+      if (item.status !== "pending" || listing.status !== "active" || !listing.availableQuantity) fail(409, "This request is already closed.");
       item.status = body.status as "accepted" | "declined";
       if (item.status === "accepted") {
-        listing.status = "sold";
-        for (const other of data.donationRequests) if (other.listingId === listing.id && other.id !== item.id && other.status === "pending") other.status = "declined";
+        listing.availableQuantity -= 1;
+        if (listing.availableQuantity === 0) {
+          listing.status = "sold";
+          for (const other of data.donationRequests) if (other.listingId === listing.id && other.id !== item.id && other.status === "pending") other.status = "declined";
+        }
         if (!data.chats.some((chat) => chat.listingId === listing.id && chat.buyerId === item.requesterId)) data.chats.unshift({ id: newId("chat"), listingId: listing.id, buyerId: item.requesterId, sellerId: user.id, messages: [] });
       }
       return item;
@@ -649,20 +594,6 @@ async function handleAdmin(request: NextRequest, method: string, id?: string, ac
     recentOrders: data.orders.slice(0, 5).map((order) => orderView(data, order)), recentReports: data.reports.slice(0, 5), recentQueries: data.queries.slice(0, 5),
   });
   if (id === "users" && method === "GET") return NextResponse.json({ users: data.users.map((user) => ({ ...accountView(user), listingCount: data.listings.filter((listing) => listing.sellerId === user.id).length, orderCount: data.orders.filter((order) => order.buyerId === user.id || order.sellerId === user.id).length })) });
-  if (id === "users" && action && detail === "wallet-credit" && method === "POST") {
-    const body = await json(request);
-    const amountPaise = Number(body.amountPaise);
-    if (!Number.isSafeInteger(amountPaise) || amountPaise < 100 || amountPaise > 1_000_000) fail(400, "Credit between ₹1 and ₹10,000.");
-    const reason = required(body.reason, "Reason", 200);
-    const user = await updateDatabase((db) => {
-      const item = db.users.find((candidate) => candidate.id === action && candidate.status === "active");
-      if (!item) fail(404, "Active user not found.");
-      item.walletPaise = (item.walletPaise ?? 0) + amountPaise;
-      db.walletTransactions.unshift({ id: newId("wallet-txn"), userId: item.id, amountPaise, kind: "admin_credit", reference: reason, createdAt: now() });
-      return item;
-    });
-    return NextResponse.json({ user: accountView(user) });
-  }
   if (id === "sellers" && method === "GET") return NextResponse.json({ sellers: data.users.filter((user) => user.seller).map((user) => {
     const listings = data.listings.filter((listing) => listing.sellerId === user.id);
     const reviews = data.reviews.filter((review) => review.sellerId === user.id && review.status !== "removed");

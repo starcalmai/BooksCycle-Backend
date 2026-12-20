@@ -21,7 +21,7 @@ const books = [
   id: `test-book-${index + 1}`, sellerId, kind: index === 4 ? "donation" : "sale", title, author, isbn, category, condition,
   description: "TEST LISTING — sample book for trying the BookCycle app and admin panel. No physical copy is offered.",
   area: users.find((user) => user.id === sellerId).area, pricePaise, mrpPaise,
-  images: index === 5 ? [] : [`https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`], status: "active", createdAt: date,
+  images: index === 5 ? [] : [`https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg`], availableQuantity: index === 0 ? 3 : index === 4 ? 2 : 1, status: "active", createdAt: date,
 }));
 
 try {
