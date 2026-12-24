@@ -36,7 +36,7 @@
 .related-row:hover{color:var(--blue)}
 .admin-form{display:grid;gap:15px;margin-top:28px}
 .admin-form label{display:grid;gap:7px;font-size:12px;font-weight:700;color:#53627a}
-.admin-form input,.admin-form textarea{width:100%;border:1px solid #dbe1e8;border-radius:9px;padding:11px 12px;color:var(--ink);background:white;outline:none;font-family:inherit;font-size:13px;line-height:1.5}
+.admin-form input,.admin-form textarea,.admin-form select{width:100%;border:1px solid #dbe1e8;border-radius:9px;padding:11px 12px;color:var(--ink);background:white;outline:none;font-family:inherit;font-size:13px;line-height:1.5}
 .admin-form textarea{resize:vertical}
 .admin-form input:focus,.admin-form textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px #4361b31e}
 .form-note{font-size:11px;line-height:1.5;color:#8794a7;margin:0}

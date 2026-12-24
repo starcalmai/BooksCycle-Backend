@@ -259,11 +259,37 @@ try {
   );
   assert.ok((await readFile(testDataFile, "utf8")).includes("passwordHash"));
 
+  await request("plans", { method: "POST", user: readerId, body: { tier: "gold", months: 1 }, expected: 403 });
+  const planCheckout = (await request("plans", { method: "POST", user: "user-aarav", body: { tier: "silver", months: 6 } })).result;
+  assert.equal(planCheckout.amountPaise, 39900);
+  const planPaymentId = `pay_${planCheckout.razorpayOrderId}`;
+  const planSignature = createHmac("sha256", razorpayKeySecret).update(`${planCheckout.razorpayOrderId}|${planPaymentId}`).digest("hex");
+  const planBody = { razorpay_order_id: planCheckout.razorpayOrderId, razorpay_payment_id: planPaymentId, razorpay_signature: planSignature };
+  await request(`plans/${planCheckout.purchaseId}/verify`, { method: "POST", user: "user-aarav", body: { ...planBody, razorpay_signature: "bad" }, expected: 400 });
+  const boughtPlan = (await request(`plans/${planCheckout.purchaseId}/verify`, { method: "POST", user: "user-aarav", body: planBody })).result.user;
+  assert.equal(boughtPlan.plan, "silver");
+  assert.equal((await request(`plans/${planCheckout.purchaseId}/verify`, { method: "POST", user: "user-aarav", body: planBody })).result.user.planExpiresAt, boughtPlan.planExpiresAt);
+  const planWebhookBody = JSON.stringify({ event: "payment.captured", payload: { payment: { entity: { id: planPaymentId, order_id: planCheckout.razorpayOrderId, amount: 39900, currency: "INR", status: "captured" } } } });
+  const planWebhookSignature = createHmac("sha256", testEnv.RAZORPAY_WEBHOOK_SECRET).update(planWebhookBody).digest("hex");
+  const planWebhook = await fetch(`${base}/payments/razorpay/webhook`, { method: "POST", headers: { "x-razorpay-signature": planWebhookSignature }, body: planWebhookBody });
+  assert.equal(planWebhook.status, 200);
+  assert.equal((await request("me", { user: "user-aarav" })).result.user.planExpiresAt, boughtPlan.planExpiresAt);
+  await request("admin/users/user-aarav/plan", { method: "POST", body: { tier: "platinum", months: 1 }, expected: 401 });
+  await request("admin/users/user-aarav/plan", { method: "POST", admin: true, body: { tier: "platinum", months: 1 } });
+  assert.equal((await request("listings")).result.listings[0].seller.activePlan, "platinum");
+  const platinumOrder = (await request("orders", { method: "POST", user: readerId, expected: 201, body: { listingId: "listing-accountancy" } })).result.order;
+  assert.equal(platinumOrder.feePaise, 0);
+  await request("admin/users/user-aarav/plan", { method: "POST", admin: true, body: { tier: "registered" } });
+
   const multiCopy = (await request("listings", {
     method: "POST", user: "user-aarav", expected: 201,
-    body: { kind: "sale", isbn: "1234567890123", title: "Two copy test", author: "BookCycle", category: "Fiction", condition: "Good", price: 100, availableQuantity: 2, images: [] },
+    body: { kind: "sale", isbn: "9780141439518", title: "Two copy test", author: "BookCycle", category: "Fiction", condition: "Good", price: 100, availableQuantity: 2, images: [] },
   })).result.listing;
   assert.equal(multiCopy.availableQuantity, 2);
+  const listingBody = { kind: "sale", isbn: "0141439513", title: "Another copy", author: "BookCycle", category: "Fiction", condition: "Good", price: 100, images: [] };
+  await request("listings", { method: "POST", user: "user-aarav", body: listingBody, expected: 409 });
+  await request("listings", { method: "POST", user: "user-tanvi", body: { ...listingBody, isbn: "9780141439519" }, expected: 400 });
+  await request("listings", { method: "POST", user: "user-tanvi", body: listingBody, expected: 201 });
   const buyers = ["user-sneha", "user-meera"];
   const checkouts = [];
   for (const buyer of buyers) {
@@ -283,7 +309,7 @@ try {
   }
   const multiDonation = (await request("listings", {
     method: "POST", user: "user-tanvi", expected: 201,
-    body: { kind: "donation", isbn: "1234567890123", title: "Two donation copies", author: "BookCycle", category: "Fiction", condition: "Good", availableQuantity: 2, images: [] },
+    body: { kind: "donation", isbn: "9780061120084", title: "Two donation copies", author: "BookCycle", category: "Fiction", condition: "Good", availableQuantity: 2, images: [] },
   })).result.listing;
   for (const [index, requester] of buyers.entries()) {
     const donationRequest = (await request("donation-requests", { method: "POST", user: requester, expected: 201, body: { listingId: multiDonation.id, message: "Please" } })).result.request;
@@ -473,7 +499,7 @@ try {
       user: "user-aarav",
       body: {
         kind: "sale",
-        isbn: "1234567890123",
+        isbn: "9780743273565",
         title: "Refund test book",
         author: "BookCycle",
         category: "Fiction",

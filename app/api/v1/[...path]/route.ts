@@ -8,6 +8,8 @@ import { priceQuote } from "@/lib/pricing";
 import { newId, now, readDatabase, updateDatabase, type Database, type User } from "@/lib/data";
 import { imageBucket, useMongo } from "@/lib/mongo";
 import { capturePayment, createRazorpayOrder, fetchPayment, publicKey, refundPayment, verifyCheckout, verifyWebhook, type RazorpayPayment } from "@/lib/razorpay";
+import { activeTier, addMonths, prices, ranks, type PaidTier } from "@/lib/plans";
+import { canonicalIsbn } from "@/lib/isbn";
 
 class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -32,7 +34,7 @@ function adminOrFail(request: NextRequest, write = false) {
 function listingView(data: Database, listing: Database["listings"][number]) {
   const seller = data.users.find((u) => u.id === listing.sellerId);
   const reviews = data.reviews.filter((review) => review.sellerId === listing.sellerId && review.status !== "removed");
-  return { ...listing, seller: seller ? safeUser(seller) : null, rating: reviews.length ? Math.round(reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length * 10) / 10 : null, reviewCount: reviews.length };
+  return { ...listing, seller: seller ? { ...safeUser(seller), activePlan: activeTier(seller) } : null, rating: reviews.length ? Math.round(reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length * 10) / 10 : null, reviewCount: reviews.length };
 }
 
 function orderView(data: Database, order: Database["orders"][number]) {
@@ -54,7 +56,9 @@ async function handle(request: NextRequest, method: string, parts: string[]): Pr
     if (event.event === "payment.captured" && event.payload?.payment?.entity) {
       const payment = event.payload.payment.entity;
       if (payment.status === "captured") {
-        await completePayment(payment);
+        const db = await readDatabase();
+        if (db.planPurchases?.some((purchase) => purchase.razorpayOrderId === payment.order_id)) await completePlanPayment(payment);
+        else await completePayment(payment);
       }
     }
     if (event.event === "refund.processed" && event.payload?.refund?.entity?.status === "processed") {
@@ -129,7 +133,7 @@ async function handle(request: NextRequest, method: string, parts: string[]): Pr
     const query = clean(request.nextUrl.searchParams.get("q")).toLowerCase();
     const kind = clean(request.nextUrl.searchParams.get("kind"));
     const category = clean(request.nextUrl.searchParams.get("category"));
-    const listings = data.listings.filter((listing) => listing.status === "active" && data.users.some((u) => u.id === listing.sellerId && u.status === "active") && (!kind || listing.kind === kind) && (!category || listing.category === category) && (!query || [listing.title, listing.author, listing.isbn, listing.category].some((item) => item.toLowerCase().includes(query)))).map((listing) => listingView(data, listing));
+    const listings = data.listings.filter((listing) => listing.status === "active" && data.users.some((u) => u.id === listing.sellerId && u.status === "active") && (!kind || listing.kind === kind) && (!category || listing.category === category) && (!query || [listing.title, listing.author, listing.isbn, listing.category].some((item) => item.toLowerCase().includes(query)))).sort((a, b) => ranks[activeTier(data.users.find((u) => u.id === b.sellerId))] - ranks[activeTier(data.users.find((u) => u.id === a.sellerId))]).map((listing) => listingView(data, listing));
     return NextResponse.json({ listings });
   }
 
@@ -199,6 +203,8 @@ async function handle(request: NextRequest, method: string, parts: string[]): Pr
     return NextResponse.json({ user: accountView(updated) });
   }
 
+  if (resource === "plans") return await handlePlans(request, method, id, action);
+
   if (resource === "my-listings" && method === "GET") {
     const user = await userOrFail(request);
     const data = await readDatabase();
@@ -231,14 +237,15 @@ async function handle(request: NextRequest, method: string, parts: string[]): Pr
     if (!user.seller) fail(403, "Complete seller registration before listing a book.");
     const body = await json(request);
     const kind: "sale" | "donation" = body.kind === "donation" ? "donation" : body.kind === "sale" ? "sale" : fail(400, "Choose sale or donation.");
-    const isbn = required(body.isbn, "ISBN", 20).replace(/[\s-]/g, "");
-    if (!/^(?:\d{10}|\d{13})$/.test(isbn)) fail(400, "Enter a 10 or 13 digit ISBN.");
+    const isbn = canonicalIsbn(required(body.isbn, "ISBN", 20));
+    if (!isbn) fail(400, "Enter a valid ISBN-10 or ISBN-13 including its check digit.");
     const pricePaise = kind === "donation" ? 0 : Math.round(Number(body.price) * 100);
     if (kind === "sale" && (!Number.isSafeInteger(pricePaise) || pricePaise < 100 || pricePaise > 10_000_000)) fail(400, "Enter a price between ₹1 and ₹100,000.");
     const availableQuantity = Number(body.availableQuantity ?? 1);
     if (!Number.isSafeInteger(availableQuantity) || availableQuantity < 1 || availableQuantity > 999) fail(400, "Enter an available quantity from 1 to 999.");
     const images = Array.isArray(body.images) ? body.images.filter((image): image is string => typeof image === "string" && /^\/api\/v1\/images\/[a-f0-9-]{36}\.(jpg|png|webp)$/.test(image)).slice(0, 5) : [];
     const listing = await updateDatabase((data) => {
+      if (data.listings.some((item) => item.sellerId === user.id && item.status === "active" && canonicalIsbn(item.isbn) === isbn)) fail(409, "You already have an active listing for this edition. Update its quantity instead.");
       const item = { id: newId("listing"), sellerId: user.id, kind, title: required(body.title, "Title", 120), author: required(body.author, "Author", 100), isbn, category: required(body.category, "Category", 80), condition: required(body.condition, "Condition", 30), description: clean(body.description, 1000), area: user.area || "Area not set", pricePaise, mrpPaise: Math.max(0, Math.round(Number(body.mrp || 0) * 100) || 0), images, availableQuantity, status: "active" as const, createdAt: now() };
       data.listings.unshift(item);
       return item;
@@ -347,6 +354,63 @@ async function handleChats(request: NextRequest, method: string, id?: string, ac
   fail(404, "Chat endpoint not found.");
 }
 
+async function completePlanPayment(payment: RazorpayPayment) {
+  return updateDatabase((data) => {
+    const purchase = data.planPurchases?.find((item) => item.razorpayOrderId === payment.order_id);
+    if (!purchase || payment.currency !== "INR" || payment.amount !== purchase.amountPaise || payment.status !== "captured") fail(400, "Payment does not match a plan purchase.");
+    if (purchase.status === "paid") {
+      if (purchase.razorpayPaymentId !== payment.id) fail(409, "This purchase already has a payment.");
+      return purchase;
+    }
+    const user = data.users.find((item) => item.id === purchase.userId);
+    if (!user) fail(404, "Seller not found.");
+    const start = activeTier(user) === purchase.tier && user.planExpiresAt ? new Date(user.planExpiresAt) : new Date();
+    user.plan = purchase.tier;
+    user.planExpiresAt = addMonths(start, purchase.months).toISOString();
+    purchase.status = "paid";
+    purchase.razorpayPaymentId = payment.id;
+    return purchase;
+  });
+}
+
+async function handlePlans(request: NextRequest, method: string, id?: string, action?: string) {
+  const user = await userOrFail(request);
+  if (!user.seller) fail(403, "Register as a seller first.");
+  if (!id && method === "GET") return NextResponse.json({ tier: activeTier(user), expiresAt: user.planExpiresAt ?? null, prices });
+  if (!id && method === "POST") {
+    const body = await json(request);
+    const tier = clean(body.tier) as PaidTier;
+    const months = Number(body.months);
+    if (!Object.hasOwn(prices, tier) || ![1, 6, 12].includes(months)) fail(400, "Choose a valid plan and duration.");
+    const keyId = publicKey();
+    const purchase = await updateDatabase((data) => {
+      const item = { id: newId("plan"), userId: user.id, tier, months, amountPaise: prices[tier][months], status: "pending" as const, createdAt: now() };
+      (data.planPurchases ??= []).push(item);
+      return item;
+    });
+    const created = await createRazorpayOrder(purchase.id, purchase.amountPaise);
+    if (!created.id || created.amount !== purchase.amountPaise || created.currency !== "INR") fail(502, "Payment order could not be created.");
+    await updateDatabase((data) => { const item = data.planPurchases!.find((p) => p.id === purchase.id)!; item.razorpayOrderId = created.id; });
+    return NextResponse.json({ purchaseId: purchase.id, keyId, razorpayOrderId: created.id, amountPaise: purchase.amountPaise, currency: "INR", email: user.email, name: "BookCycle", description: `${tier} seller plan` });
+  }
+  if (id && action === "verify" && method === "POST") {
+    const body = await json(request);
+    const purchase = (await readDatabase()).planPurchases?.find((item) => item.id === id && item.userId === user.id);
+    if (!purchase) fail(404, "Plan purchase not found.");
+    const paymentId = required(body.razorpay_payment_id, "Payment ID", 100);
+    const providerId = required(body.razorpay_order_id, "Razorpay order ID", 100);
+    const signature = required(body.razorpay_signature, "Payment signature", 200);
+    if (!purchase.razorpayOrderId || purchase.razorpayOrderId !== providerId || !verifyCheckout(purchase.razorpayOrderId, paymentId, signature)) fail(400, "Payment verification failed.");
+    let payment = await fetchPayment(paymentId);
+    if (payment.order_id !== purchase.razorpayOrderId || payment.amount !== purchase.amountPaise || payment.currency !== "INR") fail(400, "Payment details do not match this plan.");
+    payment = await capturePayment(payment);
+    if (payment.status !== "captured") fail(409, "Payment has not been captured yet.");
+    await completePlanPayment(payment);
+    return NextResponse.json({ user: accountView((await readDatabase()).users.find((item) => item.id === user.id)!) });
+  }
+  fail(404, "Plan endpoint not found.");
+}
+
 async function handleOrders(request: NextRequest, method: string, id?: string, action?: string) {
   const user = await userOrFail(request);
   if (!id && method === "GET") {
@@ -362,7 +426,8 @@ async function handleOrders(request: NextRequest, method: string, id?: string, a
       if (listing.sellerId === user.id) fail(400, "You cannot buy your own listing.");
       const existing = data.orders.find((item) => item.listingId === listing.id && item.buyerId === user.id && item.status === "pending_payment");
       if (existing) return existing;
-      const { feePaise, totalPaise } = priceQuote(listing.pricePaise);
+      const seller = data.users.find((item) => item.id === listing.sellerId);
+      const { feePaise, totalPaise } = activeTier(seller) === "platinum" ? { feePaise: 0, totalPaise: listing.pricePaise } : priceQuote(listing.pricePaise);
       const createdAt = now();
       const item = { id: newId("order"), listingId: listing.id, buyerId: user.id, sellerId: listing.sellerId, amountPaise: listing.pricePaise, feePaise, totalPaise, handover, status: "pending_payment" as const, paymentStatus: "pending" as const, trackingNumber: `BC-${Date.now().toString(36).toUpperCase()}`, createdAt, history: [{ label: "Order started", at: createdAt }] };
       data.orders.unshift(item); return item;
@@ -599,6 +664,21 @@ async function handleAdmin(request: NextRequest, method: string, id?: string, ac
     const reviews = data.reviews.filter((review) => review.sellerId === user.id && review.status !== "removed");
     return { ...accountView(user), listingCount: listings.length, activeListings: listings.filter((listing) => listing.status === "active").length, sales: listings.filter((listing) => listing.kind === "sale").length, donations: listings.filter((listing) => listing.kind === "donation").length, orderCount: data.orders.filter((order) => order.sellerId === user.id).length, rating: reviews.length ? Math.round(reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length * 10) / 10 : null, listings: listings.map((listing) => ({ id: listing.id, title: listing.title, status: listing.status, kind: listing.kind })), recentActivity: [...listings.map((listing) => ({ label: `${listing.kind === "donation" ? "Donated" : "Listed"} ${listing.title}`, at: listing.createdAt })), ...data.orders.filter((order) => order.sellerId === user.id).map((order) => ({ label: `Order ${order.trackingNumber}`, at: order.createdAt }))].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 6) };
   }) });
+  if (id === "users" && action && detail === "plan" && method === "POST") {
+    const body = await json(request);
+    const tier = clean(body.tier);
+    const months = Number(body.months);
+    if (!["registered", "silver", "gold", "platinum"].includes(tier) || (tier !== "registered" && ![1, 6, 12].includes(months))) fail(400, "Choose a valid plan and duration.");
+    const updated = await updateDatabase((db) => {
+      const user = db.users.find((item) => item.id === action);
+      if (!user) fail(404, "User not found.");
+      if (!user.seller || user.status !== "active") fail(409, "Choose an active registered seller.");
+      if (tier === "registered") { delete user.plan; delete user.planExpiresAt; }
+      else { user.plan = tier as PaidTier; user.planExpiresAt = addMonths(new Date(), months).toISOString(); }
+      return user;
+    });
+    return NextResponse.json({ user: accountView(updated) });
+  }
   if (id === "users" && action && detail === "suspend" && method === "POST") {
     const user = await updateDatabase((db) => { const item = db.users.find((candidate) => candidate.id === action); if (!item) fail(404, "User not found."); if (item.status === "removed") fail(409, "Restore this account before suspending it."); item.status = "suspended"; return item; });
     return NextResponse.json({ user: accountView(user) });

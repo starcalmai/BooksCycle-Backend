@@ -35,7 +35,7 @@ try {
   const profile = await request("me", "PATCH", buyer, { name: "Sneha Test", phone: "9821344107", contactEmail: "sneha@gmail.com", address: "Private test address", area: "Andheri East" });
   assert.equal(profile.user.contactEmail, "sneha@gmail.com");
   assert.equal((await request("me", "GET", buyer)).user.address, "Private test address");
-  const created = await request("listings", "POST", buyer, { kind: "donation", isbn: "1234567890", title: "A test book", author: "BookCycle", category: "Fiction", condition: "Good", description: "For API verification", price: 0, images: [] }, 201);
+  const created = await request("listings", "POST", buyer, { kind: "donation", isbn: "9780061122415", title: "A test book", author: "BookCycle", category: "Fiction", condition: "Good", description: "For API verification", price: 0, images: [] }, 201);
   assert.equal(created.listing.kind, "donation");
   const chat = await request("chats", "POST", buyer, { listingId: "listing-accountancy" });
   await request(`chats/${chat.chat.id}/messages`, "POST", buyer, { text: "Is the book available?" }, 201);

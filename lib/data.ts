@@ -21,6 +21,14 @@ export type User = {
   status: "active" | "suspended" | "removed";
   joinedAt: string;
   wishlist?: string[];
+  plan?: "silver" | "gold" | "platinum";
+  planExpiresAt?: string;
+};
+
+export type PlanPurchase = {
+  id: string; userId: string; tier: "silver" | "gold" | "platinum"; months: number;
+  amountPaise: number; status: "pending" | "paid"; createdAt: string;
+  razorpayOrderId?: string; razorpayPaymentId?: string;
 };
 
 export type Listing = {
@@ -118,6 +126,7 @@ export type Report = {
 };
 
 export type Database = {
+  planPurchases?: PlanPurchase[];
   users: User[];
   listings: Listing[];
   chats: Chat[];

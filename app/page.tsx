@@ -57,6 +57,8 @@ export default function AdminPage() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [reply, setReply] = useState("");
+  const [planTier, setPlanTier] = useState("registered");
+  const [planMonths, setPlanMonths] = useState("1");
   const [faqDraft, setFaqDraft] = useState<FaqDraft>(emptyFaq);
 
   const load = useCallback(async (current: Section) => {
@@ -98,6 +100,15 @@ export default function AdminPage() {
     catch (cause) { setError(cause instanceof Error ? cause.message : "Response could not be saved."); }
     finally { setBusy(false); }
   }
+  async function assignPlan(event: FormEvent) {
+    event.preventDefault(); if (!selected) return;
+    setBusy(true); setError("");
+    try {
+      const result = await api<{ user: Row }>(`admin/users/${selected.id}/plan`, { method: "POST", body: JSON.stringify({ tier: planTier, months: Number(planMonths) }) });
+      setSelected({ ...selected, ...result.user }); await load(section);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update plan."); }
+    finally { setBusy(false); }
+  }
   async function saveFaq(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError("");
     const editing = !!selected?.id;
@@ -116,6 +127,7 @@ export default function AdminPage() {
   }
   function selectRow(row: Row) {
     setSelected(row); setReply(str(row.response)); setError("");
+    setPlanTier(str(row.plan) || "registered"); setPlanMonths("1");
     if (section === "faqs") setFaqDraft({ topic: str(row.topic), question: str(row.question), answer: str(row.answer), keywords: Array.isArray(row.keywords) ? row.keywords.join(", ") : "" });
   }
   function navigate(next: Section, query = "") { setSection(next); setSelected(null); setSearch(query); setFilter("all"); setMenuOpen(false); }
@@ -143,6 +155,7 @@ export default function AdminPage() {
         {section === "orders" && Array.isArray(selected.history) && <div className="drawer-subsection"><h3>Simulated tracking history</h3>{(selected.history as Row[]).map((event, index) => <div className="related-row" key={index}>{str(event.label)} · {shortDate(event.at)}</div>)}</div>}
         {section === "reports" && selected.target && <div className="drawer-subsection"><h3>Reported {str(selected.targetType)}</h3><div className="drawer-fields">{Object.entries(selected.target as Row).filter(([key, value]) => !["googleSub", "images", "history"].includes(key) && (typeof value === "string" || typeof value === "number")).map(([key, value]) => <div key={key}><span>{titleCase(key)}</span><strong>{str(value)}</strong></div>)}</div></div>}
         {section === "queries" && <form className="admin-form" onSubmit={submitReply}><label>Response to user<textarea value={reply} onChange={(event) => setReply(event.target.value)} required maxLength={2000} rows={5} /></label><p className="form-note">Saved to the query record and available through the user query API. The Flutter app does not yet display replies.</p><button className="primary-button" disabled={busy}>Save response & resolve</button></form>}
+        {(section === "users" || section === "sellers") && selected.seller === true && selected.status === "active" && <form className="admin-form" onSubmit={assignPlan}><h3>Seller plan</h3><label>Plan<select value={planTier} onChange={(event) => setPlanTier(event.target.value)}><option value="registered">Registered</option><option value="silver">Silver</option><option value="gold">Gold</option><option value="platinum">Platinum</option></select></label>{planTier !== "registered" && <label>Duration<select value={planMonths} onChange={(event) => setPlanMonths(event.target.value)}><option value="1">1 month</option><option value="6">6 months</option><option value="12">12 months</option></select></label>}<p className="form-note">Assigning a plan replaces the current plan and starts the chosen duration now.</p><button className="primary-button" disabled={busy}>Assign plan</button></form>}
         <div className="drawer-actions">
           {(section === "users" || section === "sellers") && selected.status === "active" && <button className="secondary-button" disabled={busy} onClick={() => act(`admin/users/${selected.id}/suspend`, `Suspend ${selected.name}? Their account and listings will be unavailable while suspended.`)}>Suspend user</button>}
           {(section === "users" || section === "sellers") && selected.status !== "removed" && <button className="danger-button" disabled={busy} onClick={() => act(`admin/users/${selected.id}/remove`, `Remove ${selected.name}'s access and active listings?`)}>Remove user access</button>}
