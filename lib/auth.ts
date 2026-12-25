@@ -101,10 +101,11 @@ export async function googleSignIn(idToken: string): Promise<{ user: Omit<User, 
 }
 
 export function safeUser(user: User) {
-  const { googleSub, passwordHash, upi, phone, email, address, contactEmail, wishlist, ...publicFields } = user;
+  const { googleSub, passwordHash, upi, phone, email, address, contactEmail, wishlist, planNotifications, ...publicFields } = user;
   void googleSub;
   void passwordHash;
   void wishlist;
+  void planNotifications;
   void upi;
   void phone;
   void email;

@@ -23,6 +23,7 @@ export type User = {
   wishlist?: string[];
   plan?: "silver" | "gold" | "platinum";
   planExpiresAt?: string;
+  planNotifications?: { id: string; tier: "silver" | "gold" | "platinum"; expiresAt: string }[];
 };
 
 export type PlanPurchase = {

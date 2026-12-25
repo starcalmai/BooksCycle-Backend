@@ -28,7 +28,11 @@ async function userOrFail(request: NextRequest): Promise<User> {
 function adminOrFail(request: NextRequest, write = false) {
   if (!isAdmin(request)) fail(401, "Admin sign-in required.");
   if (write && request.headers.get("x-bookcycle-admin") !== "1") fail(403, "Admin request token missing.");
-  if (write && request.headers.get("origin") && request.headers.get("origin") !== request.nextUrl.origin) fail(403, "Admin requests must come from this site.");
+  if (write && request.headers.get("origin")) {
+    const origin = request.headers.get("origin")!;
+    const adminOrigin = process.env.ADMIN_ORIGIN || "https://admin.bookscycle.in";
+    if (origin !== request.nextUrl.origin && origin !== adminOrigin) fail(403, "Admin requests must come from this site.");
+  }
 }
 
 function listingView(data: Database, listing: Database["listings"][number]) {
@@ -204,6 +208,14 @@ async function handle(request: NextRequest, method: string, parts: string[]): Pr
   }
 
   if (resource === "plans") return await handlePlans(request, method, id, action);
+  if (resource === "plan-notifications" && id && method === "DELETE") {
+    const user = await userOrFail(request);
+    await updateDatabase((data) => {
+      const account = data.users.find((item) => item.id === user.id)!;
+      account.planNotifications = (account.planNotifications ?? []).filter((item) => item.id !== id);
+    });
+    return NextResponse.json({ ok: true });
+  }
 
   if (resource === "my-listings" && method === "GET") {
     const user = await userOrFail(request);
@@ -367,6 +379,7 @@ async function completePlanPayment(payment: RazorpayPayment) {
     const start = activeTier(user) === purchase.tier && user.planExpiresAt ? new Date(user.planExpiresAt) : new Date();
     user.plan = purchase.tier;
     user.planExpiresAt = addMonths(start, purchase.months).toISOString();
+    (user.planNotifications ??= []).push({ id: newId("plan-notification"), tier: purchase.tier, expiresAt: user.planExpiresAt });
     purchase.status = "paid";
     purchase.razorpayPaymentId = payment.id;
     return purchase;
@@ -674,7 +687,11 @@ async function handleAdmin(request: NextRequest, method: string, id?: string, ac
       if (!user) fail(404, "User not found.");
       if (!user.seller || user.status !== "active") fail(409, "Choose an active registered seller.");
       if (tier === "registered") { delete user.plan; delete user.planExpiresAt; }
-      else { user.plan = tier as PaidTier; user.planExpiresAt = addMonths(new Date(), months).toISOString(); }
+      else {
+        user.plan = tier as PaidTier;
+        user.planExpiresAt = addMonths(new Date(), months).toISOString();
+        (user.planNotifications ??= []).push({ id: newId("plan-notification"), tier: user.plan, expiresAt: user.planExpiresAt });
+      }
       return user;
     });
     return NextResponse.json({ user: accountView(updated) });
